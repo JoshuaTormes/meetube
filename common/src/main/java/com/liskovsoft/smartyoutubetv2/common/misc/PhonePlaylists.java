@@ -13,8 +13,10 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -136,6 +138,50 @@ public final class PhonePlaylists {
         }
     }
 
+    /**
+     * Puts the listed videos in that order, in the places they hold among the rest: a video the
+     * list leaves out (one the grid hid) keeps its place. Whether the playlist changed.
+     */
+    public static synchronized boolean reorder(Context c, String playlistId, List<String> videoIds) {
+        JSONArray all = load(c);
+        JSONObject p = find(all, playlistId);
+        if (p == null) {
+            return false;
+        }
+        JSONArray videos = videosOf(p);
+        Set<String> wanted = new HashSet<>(videoIds);
+        Map<String, JSONObject> byId = new HashMap<>();
+        List<Integer> slots = new ArrayList<>();
+        for (int i = 0; i < videos.length(); i++) {
+            JSONObject v = videos.optJSONObject(i);
+            String id = v != null ? v.optString("v") : null;
+            if (id != null && wanted.contains(id) && !byId.containsKey(id)) {
+                byId.put(id, v);
+                slots.add(i);
+            }
+        }
+        List<JSONObject> ordered = new ArrayList<>(); // as many as slots: each one is taken once
+        for (String id : videoIds) {
+            JSONObject v = byId.remove(id);
+            if (v != null) {
+                ordered.add(v);
+            }
+        }
+        boolean changed = false;
+        try {
+            for (int k = 0; k < slots.size(); k++) {
+                changed |= videos.opt(slots.get(k)) != ordered.get(k);
+                videos.put(slots.get(k), ordered.get(k));
+            }
+        } catch (JSONException e) {
+            return false;
+        }
+        if (changed) {
+            store(c, all);
+        }
+        return changed;
+    }
+
     public static synchronized boolean contains(Context c, String playlistId, String videoId) {
         JSONObject p = find(load(c), playlistId);
         return p != null && indexOf(videosOf(p), videoId) != -1;
@@ -191,7 +237,7 @@ public final class PhonePlaylists {
         return ids;
     }
 
-    /** A playlist's videos, in the order they were added, as plain video cards. */
+    /** A playlist's videos, in its order (added last at the end, unless reordered), as plain video cards. */
     public static synchronized List<Video> videos(Context c, String playlistId) {
         List<Video> result = new ArrayList<>();
         JSONObject p = find(load(c), playlistId);
