@@ -1088,6 +1088,12 @@ public class AppDialogUtil {
             return;
         }
 
+        // FORK(phone playlists): signed out, the sheet lists the playlists kept on the phone.
+        if (!isSignedIn()) {
+            showPhonePlaylistDialog(context, video, null);
+            return;
+        }
+
         MediaItemService itemManager = YouTubeMediaItemService.instance();
 
         Disposable playlistsInfoAction = itemManager.getPlaylistsInfoObserve(video.videoId)
@@ -1106,6 +1112,11 @@ public class AppDialogUtil {
         // service short-circuits /playlist/get_add_to_playlist while signed out because it 401s.
         // An empty list built an empty sheet: a titled dialog with nothing in it and no hint that
         // signing in is what's missing, which reads as "there is no way to save a video".
+        if (!isSignedIn()) { // FORK(phone playlists)
+            showPhonePlaylistDialog(context, video, onFinish);
+            return;
+        }
+
         if (playlistInfos == null || playlistInfos.isEmpty()) {
             MessageHelpers.showMessage(context, R.string.msg_sign_in_to_save);
             return;
@@ -1114,6 +1125,73 @@ public class AppDialogUtil {
         AppDialogPresenter dialogPresenter = AppDialogPresenter.instance(context);
 
         appendPlaylistDialogContent(context, video, callback, dialogPresenter, playlistInfos);
+        dialogPresenter.showDialog(context.getString(R.string.dialog_add_to_playlist), onFinish);
+    }
+
+    private static boolean isSignedIn() {
+        return com.liskovsoft.youtubeapi.service.YouTubeServiceManager.instance().getSignInService().isSigned();
+    }
+
+    /**
+     * FORK(phone playlists): the Save sheet with no account. "New playlist" makes one on the phone
+     * (pinned to You under Saved playlists) with the video in it; the rest are ticked when they hold
+     * the video, and a tick adds or takes it out.
+     */
+    private static void showPhonePlaylistDialog(Context context, Video video, Runnable onFinish) {
+        if (video == null) {
+            return;
+        }
+
+        if (!video.hasVideo()) { // a playlist or Mix card: its videos are YouTube's to list
+            MessageHelpers.showMessage(context, R.string.msg_sign_in_to_save);
+            return;
+        }
+
+        AppDialogPresenter dialogPresenter = AppDialogPresenter.instance(context);
+
+        dialogPresenter.appendSingleButton(UiOptionItem.from(
+                context.getString(R.string.add_video_to_new_playlist),
+                optionItem -> {
+                    dialogPresenter.closeDialog();
+                    SimpleEditDialog.show(
+                            context,
+                            context.getString(R.string.create_playlist),
+                            context.getString(R.string.playlist_name_hint),
+                            null,
+                            newValue -> {
+                                String name = newValue != null ? newValue.trim() : "";
+                                if (name.isEmpty()) {
+                                    return false;
+                                }
+                                String playlistId = com.liskovsoft.smartyoutubetv2.common.misc.PhonePlaylists.create(context, name);
+                                com.liskovsoft.smartyoutubetv2.common.misc.PhonePlaylists.add(context, playlistId, video);
+                                BrowsePresenter.instance(context).pinPhonePlaylist(
+                                        com.liskovsoft.smartyoutubetv2.common.misc.PhonePlaylists.card(playlistId, name, video.cardImageUrl));
+                                MessageHelpers.showMessage(context, R.string.saved_to_playlists);
+                                return true;
+                            });
+                }));
+
+        java.util.Set<String> holding = com.liskovsoft.smartyoutubetv2.common.misc.PhonePlaylists.holding(context, video.videoId);
+        List<OptionItem> options = new ArrayList<>();
+
+        for (android.util.Pair<String, String> playlist : com.liskovsoft.smartyoutubetv2.common.misc.PhonePlaylists.all(context)) {
+            options.add(UiOptionItem.from(
+                    playlist.second,
+                    item -> {
+                        if (item.isSelected()) {
+                            com.liskovsoft.smartyoutubetv2.common.misc.PhonePlaylists.add(context, playlist.first, video);
+                        } else {
+                            com.liskovsoft.smartyoutubetv2.common.misc.PhonePlaylists.remove(context, playlist.first, video.videoId);
+                        }
+                    },
+                    holding.contains(playlist.first)));
+        }
+
+        if (!options.isEmpty()) {
+            dialogPresenter.appendCheckedCategory(null, options);
+        }
+
         dialogPresenter.showDialog(context.getString(R.string.dialog_add_to_playlist), onFinish);
     }
 

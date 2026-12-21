@@ -2074,11 +2074,8 @@ public class MobilePlaybackActivity extends MobileActivity
         mWatchShare.setOnLongClickListener(v -> shareCurrentVideo(true)); // from this second (#68)
         findViewById(R.id.mobile_watch_ask).setOnClickListener(v -> showAskSheet()); // MEETUBE(ask)
         // Save opens the same add/remove-from-playlist sheet as gear -> More -> Save to playlist.
-        mWatchSave.setOnClickListener(v -> {
-            if (!WatchActionFeedback.blockIfSignedOut(this, R.string.msg_sign_in_to_save)) {
-                openPlayerOption(R.id.action_playlist_add, false);
-            }
-        });
+        // FORK(phone playlists): signed out, Save opens the phone's own playlists.
+        mWatchSave.setOnClickListener(v -> openPlayerOption(R.id.action_playlist_add, false));
         // Download: the quality picker, or the download's own menu once it is on the device.
         mWatchDownload.setOnClickListener(v -> onDownloadTapped());
         mWatchDownload.setOnLongClickListener(v -> onDownloadLongPressed());

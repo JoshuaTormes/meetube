@@ -3465,6 +3465,8 @@ public class MobileBrowseActivity extends MobileActivity
         List<Video> shelf = download != null ? null : shelfOf(video);
         if (download != null && video.isLocal()) {
             queueDownloads(video);
+        } else if (video.hasVideo() && inPhonePlaylist()) { // FORK(phone playlists)
+            queuePhonePlaylist(video);
         } else if (shelf != null) {
             ShortsFilter.queueAround(shelf, video); // MEETUBE(issue #43): Home pages add theirs (extendShortsQueue)
             com.newtube.mobile.ui.common.ShortsFeedTail.arm(); // MEETUBE(issue #227): then the Shorts feed, without end
@@ -3511,6 +3513,32 @@ public class MobileBrowseActivity extends MobileActivity
             else cards.add(card);
         }
         return cards;
+    }
+
+    /** FORK(phone playlists): the grid on screen is a playlist kept on the phone. */
+    private boolean inPhonePlaylist() {
+        BrowseSection section = findKnownSection(mCurrentSectionId);
+        return section != null && section.getData() instanceof Video
+                && com.liskovsoft.smartyoutubetv2.common.misc.PhonePlaylists.isPhone((Video) section.getData());
+    }
+
+    /** FORK(phone playlists): a tap plays the playlist from that video on, the rest queued in order. */
+    private void queuePhonePlaylist(Video tapped) {
+        List<Video> videos = new ArrayList<>();
+        for (Video video : mCurrentVideos) {
+            if (video == tapped || video.hasVideo()) {
+                videos.add(video);
+            }
+        }
+        if (!videos.contains(tapped)) {
+            videos.add(tapped);
+        }
+        com.liskovsoft.smartyoutubetv2.common.app.models.data.Playlist playlist =
+                com.liskovsoft.smartyoutubetv2.common.app.models.data.Playlist.instance();
+        playlist.clear();
+        playlist.addAll(videos);
+        playlist.setCurrent(tapped);
+        tapped.fromQueue = true;
     }
 
     private void queueDownloads(Video tapped) {

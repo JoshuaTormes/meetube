@@ -41,6 +41,7 @@ import com.liskovsoft.smartyoutubetv2.common.app.presenters.interfaces.VideoGrou
 import com.liskovsoft.smartyoutubetv2.common.app.views.BrowseView;
 import com.liskovsoft.smartyoutubetv2.common.misc.AppDataSourceManager;
 import com.liskovsoft.smartyoutubetv2.common.misc.VideoDownloads;
+import com.liskovsoft.smartyoutubetv2.common.misc.PhonePlaylists;
 import com.liskovsoft.smartyoutubetv2.common.misc.BrowseProcessorManager;
 import com.liskovsoft.smartyoutubetv2.common.misc.MediaServiceManager;
 import com.liskovsoft.smartyoutubetv2.common.misc.MediaServiceManager.AccountChangeListener;
@@ -826,8 +827,37 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
 
         mGridMapping.remove(item.getId());
 
+        // FORK(phone playlists): unpinning one from You deletes it; it lives nowhere else.
+        if (PhonePlaylists.isPhone(item)) {
+            mLocalGridMappings.remove(item.getId());
+            PhonePlaylists.delete(getContext(), item.playlistId);
+        }
+
         if (getView() != null) {
             getView().removeSection(section);
+        }
+    }
+
+    /**
+     * FORK(phone playlists): a new phone playlist joins You's Saved playlists. Also when this
+     * screen's view is gone (the sheet was opened over the player): it is saved and shows up on
+     * the next build of the sections.
+     */
+    public void pinPhonePlaylist(Video item) {
+        if (getView() != null) {
+            pinItem(item);
+            return;
+        }
+
+        int idx = getSidebarService().addPinnedItem(item);
+        createPinnedMapping(item);
+        BrowseSection newSection = createPinnedSection(item);
+        if (!mSections.contains(newSection)) {
+            if (idx != -1 && idx <= mSections.size()) {
+                mSections.add(idx, newSection);
+            } else {
+                mSections.add(newSection);
+            }
         }
     }
 
@@ -1803,6 +1833,13 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
     }
 
     private void createPinnedMapping(Video item) {
+        // FORK(phone playlists): a playlist kept on the phone lists its videos from there.
+        if (PhonePlaylists.isPhone(item)) {
+            String playlistId = item.playlistId;
+            mLocalGridMappings.put(item.getId(), () -> PhonePlaylists.videos(getContext(), playlistId));
+            return;
+        }
+
         if (enableRows(item)) {
             mRowMapping.put(item.getId(), createPinnedRowAction(item));
         } else {
