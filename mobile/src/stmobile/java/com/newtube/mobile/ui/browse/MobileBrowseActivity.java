@@ -391,6 +391,21 @@ public class MobileBrowseActivity extends MobileActivity
 
     private final List<BrowseSection> mSections = new ArrayList<>();
     private final List<Video> mCurrentVideos = new ArrayList<>();
+    // FORK(phone playlists): reordering a playlist kept on the phone by dragging its cards.
+    private androidx.recyclerview.widget.ItemTouchHelper mCardTouch;
+    /** A finger is on the grid (see setupContentGrid). */
+    private boolean mGridTouchDown;
+    /** The card a long press lifted, while it is held; null otherwise. */
+    @Nullable
+    private Video mDragVideo;
+    private boolean mDragStarted;
+    /** The held card has changed places at least once. */
+    private boolean mDragMoved;
+    /** A move was handed to the adapter and its diff has not landed yet. */
+    private boolean mDragMovePending;
+    /** The grid's order after the last move. */
+    @Nullable
+    private List<Video> mDragOrder;
     /**
      * MEETUBE(refresh): cards already on screen when Home or one of its topics (issue #185: Gaming...)
      * was pulled to refresh, by section. YouTube answers a refresh with much the same page, so the
@@ -1545,8 +1560,25 @@ public class MobileBrowseActivity extends MobileActivity
         //noinspection InvalidSetHasFixedSize - match_parent in the layout; lint mixes it up with the chip row
         mContentGrid.setHasFixedSize(true);
         mContentGrid.setItemViewCacheSize(8);
+        // FORK(phone playlists): whether a finger is on the grid, so a long press (finger down) lifts
+        // a card to reorder while the ⋮ (a click, finger up) still opens the menu. Added before the
+        // touch helper so it sees every gesture's DOWN; clearView resets it after a drag or swipe,
+        // whose UP goes to the helper alone.
+        mContentGrid.addOnItemTouchListener(new RecyclerView.SimpleOnItemTouchListener() {
+            @Override
+            public boolean onInterceptTouchEvent(@NonNull RecyclerView recyclerView, @NonNull android.view.MotionEvent e) {
+                int action = e.getActionMasked();
+                if (action == android.view.MotionEvent.ACTION_DOWN) {
+                    mGridTouchDown = true;
+                } else if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL) {
+                    mGridTouchDown = false;
+                }
+                return false;
+            }
+        });
         // MEETUBE(#71): on History a card swiped sideways leaves the watch history, as on a playlist page.
-        new androidx.recyclerview.widget.ItemTouchHelper(new androidx.recyclerview.widget.ItemTouchHelper.SimpleCallback(
+        // FORK(phone playlists): in a playlist kept on the phone a card held down is dragged to a new place.
+        mCardTouch = new androidx.recyclerview.widget.ItemTouchHelper(new androidx.recyclerview.widget.ItemTouchHelper.SimpleCallback(
                 0, androidx.recyclerview.widget.ItemTouchHelper.START | androidx.recyclerview.widget.ItemTouchHelper.END) {
             @Override
             public int getSwipeDirs(@NonNull RecyclerView recyclerView, @NonNull RecyclerView.ViewHolder holder) {
@@ -1557,9 +1589,78 @@ public class MobileBrowseActivity extends MobileActivity
             }
 
             @Override
+            public int getDragDirs(@NonNull RecyclerView recyclerView, @NonNull RecyclerView.ViewHolder holder) {
+                return mDragVideo != null && holder.getBindingAdapter() == mAdapter
+                        ? androidx.recyclerview.widget.ItemTouchHelper.UP | androidx.recyclerview.widget.ItemTouchHelper.DOWN
+                        | androidx.recyclerview.widget.ItemTouchHelper.START | androidx.recyclerview.widget.ItemTouchHelper.END
+                        : 0;
+            }
+
+            @Override
+            public boolean isLongPressDragEnabled() {
+                return false; // started by onVideoLongClicked, so the card's own long press can't also open the menu
+            }
+
+            /**
+             * The grid is a ListAdapter: a move lands a frame or two later, off its diff. Until it
+             * does, the holders' positions are the old ones, so a move waits for the last one, and
+             * the helper's own drop anchoring (onMoved) runs once the adapter has moved the card.
+             */
+            @Override
             public boolean onMove(@NonNull RecyclerView recyclerView, @NonNull RecyclerView.ViewHolder holder,
                     @NonNull RecyclerView.ViewHolder target) {
+                if (mDragVideo == null || mDragMovePending || target.getBindingAdapter() != mAdapter) {
+                    return false;
+                }
+                int from = holder.getBindingAdapterPosition();
+                int to = target.getBindingAdapterPosition();
+                List<Video> order = new ArrayList<>(mAdapter.getCurrentList());
+                if (from < 0 || to < 0 || from >= order.size() || to >= order.size() || from == to
+                        || !order.get(to).hasVideo()) {
+                    return false;
+                }
+                order.add(to, order.remove(from));
+                mDragMoved = true;
+                mDragMovePending = true;
+                mDragOrder = order;
+                mAdapter.submitList(order, () -> {
+                    mDragMovePending = false;
+                    if (mDragVideo != null && holder.itemView.getParent() == mContentGrid
+                            && target.itemView.getParent() == mContentGrid) {
+                        mLayoutManager.prepareForDrop(holder.itemView, target.itemView, 0, 0);
+                    }
+                });
                 return false;
+            }
+
+            @Override
+            public void onSelectedChanged(@Nullable RecyclerView.ViewHolder holder, int actionState) {
+                super.onSelectedChanged(holder, actionState);
+                if (actionState == androidx.recyclerview.widget.ItemTouchHelper.ACTION_STATE_DRAG && holder != null) {
+                    mDragStarted = true;
+                    holder.itemView.animate().scaleX(1.04f).scaleY(1.04f).alpha(0.85f).setDuration(120).start();
+                }
+            }
+
+            @Override
+            public void clearView(@NonNull RecyclerView recyclerView, @NonNull RecyclerView.ViewHolder holder) {
+                super.clearView(recyclerView, holder);
+                mGridTouchDown = false;
+                Video lifted = mDragVideo;
+                if (lifted == null) {
+                    return; // a History swipe
+                }
+                holder.itemView.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(120).start();
+                boolean moved = mDragMoved;
+                List<Video> order = mDragOrder;
+                mDragVideo = null;
+                mDragMoved = false;
+                mDragOrder = null;
+                if (moved && order != null) {
+                    savePhonePlaylistOrder(order);
+                } else {
+                    openCardMenu(lifted); // held and let go in place: the long press's menu, as before
+                }
             }
 
             @Override
@@ -1574,7 +1675,8 @@ public class MobileBrowseActivity extends MobileActivity
                 mPresenter.removeItem(video);
                 com.liskovsoft.smartyoutubetv2.common.app.presenters.dialogs.menu.VideoMenuPresenter.instance(MobileBrowseActivity.this).removeFromHistory(video);
             }
-        }).attachToRecyclerView(mContentGrid);
+        });
+        mCardTouch.attachToRecyclerView(mContentGrid);
         // Next cards' thumbnails decoded before they scroll in (no grey card + fade on a fling).
         com.newtube.mobile.ui.common.FeedThumbnailPreloader.attach(mContentGrid, position -> {
             int card = mRowsShown ? -1 : position - stripRows();
@@ -3517,9 +3619,117 @@ public class MobileBrowseActivity extends MobileActivity
 
     /** FORK(phone playlists): the grid on screen is a playlist kept on the phone. */
     private boolean inPhonePlaylist() {
+        return phonePlaylistId() != null;
+    }
+
+    /** FORK(phone playlists): the id of the phone playlist on screen, or null. */
+    @Nullable
+    private String phonePlaylistId() {
         BrowseSection section = findKnownSection(mCurrentSectionId);
-        return section != null && section.getData() instanceof Video
-                && com.liskovsoft.smartyoutubetv2.common.misc.PhonePlaylists.isPhone((Video) section.getData());
+        Video data = section != null && section.getData() instanceof Video ? (Video) section.getData() : null;
+        return com.liskovsoft.smartyoutubetv2.common.misc.PhonePlaylists.isPhone(data) ? data.playlistId : null;
+    }
+
+    /**
+     * FORK(phone playlists): a long press on a card of a phone playlist lifts it, to be dragged to
+     * another place. Only while the finger is down: the card's ⋮ calls the same long-click
+     * listener on a click, and that one opens the menu.
+     */
+    private boolean liftForReorder(Video video) {
+        if (!mGridTouchDown || mCardTouch == null || mRowsShown || mDragVideo != null || !video.hasVideo()
+                || phonePlaylistId() == null) {
+            return false;
+        }
+        List<Video> shown = mAdapter.getCurrentList();
+        int index = -1;
+        for (int i = 0; i < shown.size(); i++) {
+            if (shown.get(i) == video) {
+                index = i;
+                break;
+            }
+        }
+        RecyclerView.ViewHolder holder = index < 0 ? null : mContentGrid.findViewHolderForAdapterPosition(stripRows() + index);
+        if (holder == null || holder.getBindingAdapter() != mAdapter) {
+            return false;
+        }
+        mDragVideo = video;
+        mDragMoved = false;
+        mDragMovePending = false;
+        mDragOrder = null;
+        mDragStarted = false;
+        mCardTouch.startDrag(holder);
+        if (!mDragStarted) { // the helper refused it (the card is not on the grid any more)
+            mDragVideo = null;
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * FORK(phone playlists): a dragged card was let go somewhere else. The new order is the
+     * playlist's from now on, the next tap queues it, and when this playlist is what is playing,
+     * the queue follows it too.
+     */
+    private void savePhonePlaylistOrder(List<Video> shown) {
+        String playlistId = phonePlaylistId();
+        if (playlistId == null) {
+            return;
+        }
+        List<String> ids = new ArrayList<>();
+        for (Video video : shown) {
+            if (video.hasVideo()) {
+                ids.add(video.videoId);
+            }
+        }
+        com.liskovsoft.smartyoutubetv2.common.misc.PhonePlaylists.reorder(this, playlistId, ids);
+
+        // The cards the grid hid (if any) keep their places among the moved ones.
+        Set<Video> moved = new HashSet<>(shown);
+        List<Integer> slots = new ArrayList<>();
+        for (int i = 0; i < mCurrentVideos.size(); i++) {
+            if (moved.contains(mCurrentVideos.get(i))) {
+                slots.add(i);
+            }
+        }
+        if (slots.size() == shown.size()) {
+            for (int k = 0; k < slots.size(); k++) {
+                mCurrentVideos.set(slots.get(k), shown.get(k));
+            }
+            FeedCache.put(mCurrentSectionId, mCurrentVideos);
+        }
+
+        followInPlayingQueue(ids);
+    }
+
+    /**
+     * FORK(phone playlists): the queue a tap on this playlist made (queuePhonePlaylist: all of it,
+     * nothing else) takes the new order, the playing video staying the current one. A queue with
+     * anything else in it is left alone.
+     */
+    private static void followInPlayingQueue(List<String> ids) {
+        com.liskovsoft.smartyoutubetv2.common.app.models.data.Playlist queue =
+                com.liskovsoft.smartyoutubetv2.common.app.models.data.Playlist.instance();
+        Video current = queue.getCurrent();
+        List<Video> queued = new ArrayList<>(queue.getAll());
+        if (current == null || queued.size() != ids.size()) {
+            return;
+        }
+        Map<String, Video> byId = new HashMap<>();
+        for (Video video : queued) {
+            if (video == null || video.videoId == null || byId.put(video.videoId, video) != null) {
+                return;
+            }
+        }
+        if (!byId.keySet().equals(new HashSet<>(ids))) {
+            return;
+        }
+        List<Video> reordered = new ArrayList<>(ids.size());
+        for (String id : ids) {
+            reordered.add(byId.get(id));
+        }
+        queue.clear();
+        queue.addAll(reordered);
+        queue.setCurrent(current);
     }
 
     /** FORK(phone playlists): a tap plays the playlist from that video on, the rest queued in order. */
@@ -3666,6 +3876,16 @@ public class MobileBrowseActivity extends MobileActivity
      * through {@code AppDialogPresenter} - now rendered by {@code MobileAppDialogActivity}.
      */
     private boolean onVideoLongClicked(Video video) {
+        if (mPresenter == null) {
+            return false;
+        }
+        if (liftForReorder(video)) {
+            return true; // FORK(phone playlists): the menu opens on letting go, if the card wasn't moved
+        }
+        return openCardMenu(video);
+    }
+
+    private boolean openCardMenu(Video video) {
         if (mPresenter == null) {
             return false;
         }
